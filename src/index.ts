@@ -1,6 +1,6 @@
 import { Plugin } from '@opencode/plugin'
 import { observeResponse } from './capture.ts'
-import { createLedger } from './ledger.ts'
+import { createLedger, unknownModelID } from './ledger.ts'
 import { Models } from './rpc.ts'
 
 export default Plugin.define({
@@ -18,13 +18,17 @@ export default Plugin.define({
     let hook
     try {
       hook = await ctx.session.hook('http.response', event => {
-        if (disposed || event.kind !== 'primary') return
+        // Title and generate (including /btw) calls are not counted.
+        if (disposed || (event.kind !== 'primary' && event.kind !== 'compaction')) return
         let end: (() => void) | undefined
-        event.response = observeResponse(event.response, event.model.id,
+        event.response = observeResponse(event.response,
           model => {
             if (!disposed) end = ledger.observe(event.sessionID, model)
           },
           () => end?.(),
+          () => {
+            if (!disposed) ledger.record(event.sessionID, unknownModelID)
+          },
         )
       }, { providerID: 'openrouter' })
     } catch (error) {

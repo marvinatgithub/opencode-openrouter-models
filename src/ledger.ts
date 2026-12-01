@@ -10,6 +10,9 @@ export interface Storage {
   set(key: string, value: Record<string, number>): Promise<void>
 }
 
+/** Reserved row for eligible responses that never reported a resolved model. */
+export const unknownModelID = 'openrouter/unknown'
+
 export const modelLabel = (id: string) => id.slice(id.indexOf('/') + 1)
 
 const sortModels = (models: Snapshot['models']) =>
@@ -130,6 +133,18 @@ export function createLedger(
     session.writeChain = session.writeChain.then(run, run).catch(() => {})
   }
 
+  const increment = (sessionID: string, modelID: string) => {
+    const session = ensure(sessionID)
+    void load(sessionID, session)
+    let model = session.models.get(modelID)
+    if (!model) {
+      model = { count: 0, open: 0 }
+      session.models.set(modelID, model)
+    }
+    model.count++
+    return { session, model }
+  }
+
   return {
     get,
     async getAsync(sessionID: string): Promise<Snapshot> {
@@ -140,18 +155,11 @@ export function createLedger(
       return snapshot
     },
     observe(sessionID: string, modelID: string) {
-      const session = ensure(sessionID)
-      void load(sessionID, session)
-      let model = session.models.get(modelID)
-      if (!model) {
-        model = { count: 0, open: 0 }
-        session.models.set(modelID, model)
-      }
+      const { session, model } = increment(sessionID, modelID)
       const publish = () => {
         session.revision++
         updated(get(sessionID))
       }
-      model.count++
       model.open++
       publish()
       persist(sessionID, session)
@@ -162,6 +170,13 @@ export function createLedger(
         model.open--
         if (model.open === 0) publish()
       }
+    },
+    /** Counts a finished response without marking the row active. */
+    record(sessionID: string, modelID: string) {
+      const { session } = increment(sessionID, modelID)
+      session.revision++
+      updated(get(sessionID))
+      persist(sessionID, session)
     },
     async flush() {
       await Promise.all([...sessions.values()].map(s => s.writeChain))

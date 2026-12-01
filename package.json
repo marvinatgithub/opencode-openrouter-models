@@ -1,6 +1,6 @@
 {
   "name": "opencode-openrouter-models",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "description": "Show resolved OpenRouter models and observed response counts in the OpenCode TUI sidebar.",
   "license": "MIT",
@@ -20,6 +20,9 @@
   },
   "dependencies": {
     "@opencode/plugin": "2.4.3"
+  },
+  "overrides": {
+    "cross-spawn": "7.1.2"
   },
   "peerDependencies": {
     "@opentui/core": ">=0.8.0",

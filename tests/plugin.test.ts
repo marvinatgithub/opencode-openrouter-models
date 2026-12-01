@@ -108,3 +108,58 @@ test('server plugin disposes RPC registration if hook registration fails', async
   await assert.rejects(async () => { await plugin.setup(mock.ctx as never) }, /hook failed/)
   assert.equal(mock.rpcDisposed, true)
 })
+
+const sse = (body: string, status = 200) =>
+  new Response(body, { status, headers: { 'content-type': 'text/event-stream' } })
+
+async function send(mock: ReturnType<typeof createMockContext>, kind: string, response: Response, sessionID = 'ses-1') {
+  const event = { kind, sessionID, model: { id: 'openrouter/auto-code' }, response }
+  mock.hookFn(event)
+  await event.response.text()
+}
+
+test('server plugin counts successful unidentified primary responses as unknown, without activity', async () => {
+  const mock = createMockContext()
+  const teardown = await plugin.setup(mock.ctx as never)
+
+  await send(mock, 'primary', sse('data: {"model":"openrouter/auto-code"}\n\n'))
+  assert.equal(mock.emitted.length, 1)
+  assert.deepEqual((mock.emitted[0].payload as Snapshot).models, [{ id: 'openrouter/unknown', count: 1, active: false }])
+
+  await send(mock, 'primary', sse('data: {"model":"openrouter/auto-code"}\n\n', 429))
+  await send(mock, 'primary', sse('', 500))
+  assert.equal(mock.emitted.length, 1)
+
+  await send(mock, 'primary', sse('data: {"model":"openrouter/auto-code"}\n\ndata: {"model":"vendor/actual"}\n\n'))
+  const snap = (await mock.handlers.get({ sessionID: 'ses-1' })) as Snapshot
+  assert.deepEqual(snap.models, [
+    { id: 'vendor/actual', count: 1, active: false },
+    { id: 'openrouter/unknown', count: 1, active: false },
+  ])
+
+  await teardown?.()
+  assert.deepEqual(mock.stored.get('sessions/ses-1'), { 'openrouter/unknown': 1, 'vendor/actual': 1 })
+})
+
+test('server plugin counts compaction like primary and excludes title and generate calls', async () => {
+  const mock = createMockContext()
+  const teardown = await plugin.setup(mock.ctx as never)
+
+  for (const kind of ['title', 'generate']) {
+    await send(mock, kind, sse('data: {"model":"vendor/actual"}\n\n'))
+    await send(mock, kind, sse('data: {"model":"openrouter/auto-code"}\n\n'))
+  }
+  assert.equal(mock.emitted.length, 0)
+
+  await send(mock, 'primary', sse('data: {"model":"vendor/actual"}\n\n'))
+  await send(mock, 'compaction', sse('data: {"model":"vendor/actual"}\n\n'))
+  await send(mock, 'compaction', sse('data: {"model":"openrouter/auto-code"}\n\n'))
+  const snap = (await mock.handlers.get({ sessionID: 'ses-1' })) as Snapshot
+  assert.deepEqual(snap.models, [
+    { id: 'vendor/actual', count: 2, active: false },
+    { id: 'openrouter/unknown', count: 1, active: false },
+  ])
+
+  await teardown?.()
+  assert.deepEqual(mock.stored.get('sessions/ses-1'), { 'vendor/actual': 2, 'openrouter/unknown': 1 })
+})
