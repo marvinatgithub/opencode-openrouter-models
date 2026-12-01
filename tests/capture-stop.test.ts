@@ -12,10 +12,10 @@ test('stopping after capture retains the count and ends streaming once', async (
     cancel(reason) { cancelReason = reason },
   })
   const response = new Response(body, { headers: { 'content-type': 'text/event-stream' } })
-  const reader = observeResponse(response, 'openrouter/auto-code', model => {
+  const reader = observeResponse(response, model => {
     counts.push(model)
     active++
-  }, () => { active-- }).body!.getReader()
+  }, () => { active-- }, () => { counts.push('unknown') }).body!.getReader()
   await reader.read()
   assert.equal(active, 1)
   await reader.cancel('stop')

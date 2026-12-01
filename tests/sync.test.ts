@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { aggregateSnapshots, createLedger, mergeSnapshot, type Storage } from '../src/ledger.ts'
+import { aggregateSnapshots, createLedger, mergeSnapshot, modelLabel, unknownModelID, type Snapshot, type Storage } from '../src/ledger.ts'
 
 function memoryStorage(initial: Record<string, unknown> = {}): Storage & { writes: number; raw(key: string): unknown } {
   const data = new Map(Object.entries(initial))
@@ -159,4 +159,40 @@ test('aggregates parent and subagent snapshots by summing counts, preserving act
     { id: 'google/gemini-4-hydrogen', count: 12, active: false },
     { id: 'anthropic/claude-opus-5.5', count: 1, active: false },
   ])
+})
+
+test('record counts unknown without activity, persists, restores, and sorts by count', async () => {
+  assert.equal(unknownModelID, 'openrouter/unknown')
+  assert.equal(modelLabel(unknownModelID), 'unknown')
+  const storage = memoryStorage()
+  const snapshots: Snapshot[] = []
+  const ledger = createLedger(s => snapshots.push(s), storage)
+  ledger.record('ses-1', unknownModelID)
+  assert.equal(snapshots.length, 1)
+  assert.deepEqual(snapshots[0].models, [{ id: unknownModelID, count: 1, active: false }])
+  assert.equal(snapshots[0].revision, 1)
+
+  ledger.observe('ses-1', 'zeta/model')()
+  ledger.record('ses-1', unknownModelID)
+  ledger.record('ses-1', unknownModelID)
+  assert.equal(snapshots.every(s => !s.models.some(m => m.id === unknownModelID && m.active)), true)
+  assert.deepEqual(ledger.get('ses-1').models, [
+    { id: unknownModelID, count: 3, active: false },
+    { id: 'zeta/model', count: 1, active: false },
+  ])
+  ledger.observe('ses-1', 'zeta/model')()
+  ledger.observe('ses-1', 'zeta/model')()
+  ledger.observe('ses-1', 'alpha/model')()
+  // Ties sort by label: "model" < "unknown".
+  assert.deepEqual(ledger.get('ses-1').models.map(m => [m.id, m.count]), [
+    ['zeta/model', 3],
+    [unknownModelID, 3],
+    ['alpha/model', 1],
+  ])
+  await ledger.flush()
+  assert.deepEqual(storage.raw('sessions/ses-1'), { [unknownModelID]: 3, 'zeta/model': 3, 'alpha/model': 1 })
+
+  const restarted = createLedger(() => {}, storage)
+  const restored = await restarted.getAsync('ses-1')
+  assert.deepEqual(restored.models.find(m => m.id === unknownModelID), { id: unknownModelID, count: 3, active: false })
 })

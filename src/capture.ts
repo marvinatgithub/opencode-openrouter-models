@@ -1,38 +1,53 @@
 const maxFrame = 256 * 1024
 const maxModelLength = 256
 
-function modelFromJSON(text: string, requested: string): string | undefined {
+function isResolvedModel(id: string): boolean {
+  return id.length <= maxModelLength && /^[\w.-]+\/[\w.:-]+$/.test(id) &&
+    id.slice(0, id.indexOf('/')).toLowerCase() !== 'openrouter'
+}
+
+function modelFromJSON(text: string): string | undefined {
   try {
     const model: unknown = JSON.parse(text)?.model
-    if (typeof model === 'string' && model.length <= maxModelLength &&
-        /^[\w.-]+\/[\w.:-]+$/.test(model) &&
-        !/^openrouter\/(?:auto(?:-code|-beta)?|free|latest)$/i.test(model)) {
-      // An echoed alias may also be configured under a different provider namespace.
-      if (model === requested && /\/(?:auto(?:-code|-beta)?|free|latest)$/i.test(requested)) return
-      return model
-    }
+    if (typeof model === 'string' && isResolvedModel(model)) return model
   } catch { /* Non-JSON SSE events carry no model. */ }
 }
 
+const notify = (callback: () => void) => {
+  try { callback() } catch { /* Observation must not fail the provider stream. */ }
+}
+
+/**
+ * Passes a provider response through unchanged while reporting what it said about its model.
+ * For a 2xx response, exactly one of these happens:
+ * - `observed` fires once, for the first resolved model. `ended` follows when the stream ends.
+ * - `unidentified` fires once, when the stream reaches EOF (or has no body) without a resolved model.
+ * - nothing fires, if the stream is cancelled or fails before a resolved model.
+ * Non-2xx responses are returned as is and report nothing.
+ */
 export function observeResponse(
   response: Response,
-  requested: string,
   observed: (model: string) => void,
   ended: () => void,
+  unidentified: () => void,
 ): Response {
+  if (!response.ok) return response
+  if (!response.body) {
+    notify(unidentified)
+    return response
+  }
   const type = response.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase()
   const sse = type === 'text/event-stream'
-  if (!response.ok || !response.body || (!sse && type !== 'application/json')) return response
+  const json = type === 'application/json'
+  // Other content types pass through unparsed and can only end unidentified.
+  const parsed = sse || json
 
   const reader = response.body.getReader()
   const decoder = new TextDecoder()
   let line = '', frame = ''
   let skipLF = false, lineStarted = false, oversized = false, found = false, finished = false
-  const notify = (callback: () => void) => {
-    try { callback() } catch { /* Observation must not fail the provider stream. */ }
-  }
   const inspect = (text: string) => {
-    const model = modelFromJSON(text, requested)
+    const model = modelFromJSON(text)
     if (!model) return
     found = true
     frame = line = ''
@@ -69,7 +84,7 @@ export function observeResponse(
     lineStarted = false
   }
   const scan = (text: string) => {
-    if (!sse) {
+    if (json) {
       if (!oversized && frame.length + text.length > maxFrame) {
         oversized = true
         frame = ''
@@ -105,10 +120,11 @@ export function observeResponse(
       }
     }
   }
-  const finish = () => {
+  const finish = (eof: boolean) => {
     if (finished) return
     finished = true
     if (found) notify(ended)
+    else if (eof) notify(unidentified)
   }
 
   return new Response(new ReadableStream<Uint8Array>({
@@ -117,23 +133,23 @@ export function observeResponse(
         const { done, value } = await reader.read()
         if (finished) return
         if (done) {
-          if (!sse && !oversized) {
+          if (json && !oversized) {
             scan(decoder.decode())
             if (!oversized) inspect(frame)
           }
-          finish()
+          finish(true)
           controller.close()
         } else {
-          if (!found) scan(decoder.decode(value, { stream: true }))
+          if (parsed && !found) scan(decoder.decode(value, { stream: true }))
           controller.enqueue(value)
         }
       } catch (error) {
-        finish()
+        finish(false)
         controller.error(error)
       }
     },
     cancel(reason) {
-      finish()
+      finish(false)
       return reader.cancel(reason)
     },
   }, { highWaterMark: 0 }), response)
